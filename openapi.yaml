@@ -234,6 +234,21 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/EarningEntry' } }
                   nextCursor: { type: [string, 'null'] }
         '403': { $ref: '#/components/responses/ArtistOnly' }
+  /v1/banks:
+    get:
+      operationId: listBanks
+      description: Banks that withdrawals can go to, by name. The payment provider owns the codes, so never write them into the app.
+      security: [{}, { bearer: [] }]
+      responses:
+        '200':
+          description: Banks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { type: object, required: [code, name], properties: { code: { type: string }, name: { type: string } } } }
   /v1/payout-account:
     get:
       operationId: getPayoutAccount
@@ -482,10 +497,9 @@ components:
         netKobo: { type: integer, description: 'Change to the balance. Negative for money going out.' }
     PayoutAccountInput:
       type: object
-      required: [bankCode, bankName, accountNumber, accountName]
+      required: [bankCode, accountNumber, accountName]
       properties:
-        bankCode: { type: string, pattern: '^\d{3,6}$' }
-        bankName: { type: string, minLength: 1, maxLength: 80 }
+        bankCode: { type: string, description: A code from /v1/banks }
         accountNumber: { type: string, pattern: '^\d{10}$' }
         accountName: { type: string, minLength: 1, maxLength: 100 }
     PayoutAccount:

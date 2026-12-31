@@ -1,0 +1,19 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: soundhome, POSTGRES_PASSWORD: soundhome }
+        ports: ['5433:5432']
+        options: --health-cmd "pg_isready -U soundhome" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: global.json }
+      - run: dotnet test tests/Accounts.Tests

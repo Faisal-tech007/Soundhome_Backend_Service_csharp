@@ -1,0 +1,21 @@
+# Local development only. The passwords and keys here are not secret.
+services:
+  database:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: soundhome, POSTGRES_PASSWORD: soundhome, POSTGRES_DB: soundhome_accounts }
+    ports: ['127.0.0.1:5433:5432']
+    volumes: ['database:/var/lib/postgresql/data']
+    healthcheck: { test: ['CMD', 'pg_isready', '-U', 'soundhome', '-d', 'soundhome_accounts'], interval: 2s, retries: 30 }
+  accounts:
+    build: .
+    depends_on: { database: { condition: service_healthy } }
+    ports: ['5001:5001']
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Database: Host=database;Database=soundhome_accounts;Username=soundhome;Password=soundhome
+      MusicServiceUrl: http://host.docker.internal:5002
+    extra_hosts: ['host.docker.internal:host-gateway']
+    volumes: ['signing-key:/app/.dev']
+volumes:
+  database:
+  signing-key:

@@ -5,7 +5,7 @@ using Dapper;
 
 namespace SoundHome.Accounts;
 
-public sealed record PayoutAccountInput(string? BankCode, string? BankName, string? AccountNumber, string? AccountName);
+public sealed record PayoutAccountInput(string? BankCode, string? AccountNumber, string? AccountName);
 public sealed record WithdrawalInput(long AmountKobo);
 public sealed record PayoutAccount(string BankName, string AccountEnding, string AccountName);
 public sealed record Withdrawal(Guid Id, long AmountKobo, string Status, string BankName, string AccountEnding, DateTime CreatedAt);
@@ -17,7 +17,6 @@ public static partial class Earnings
     private const string WithdrawalColumns = "id, amount_kobo, status, bank_name, right(account_number, 4) as account_ending, created_at";
     private static readonly string[] Sources = ["playsPremium", "playsAds", "fanSubscription", "tickets", "promotion", "withdrawal"];
 
-    [GeneratedRegex(@"^\d{3,6}$")] private static partial Regex BankCode();
     [GeneratedRegex(@"^\d{10}$")] private static partial Regex AccountNumber();
 
     private sealed record EntryRow(Guid Id, string Source, string Subject, long? Quantity, DateTime OccurredAt, long GrossKobo, long CutKobo, long NetKobo, long LastSeq);
@@ -79,19 +78,19 @@ public static partial class Earnings
                 "select bank_name, right(account_number, 4) as account_ending, account_name from payout_accounts where artist_id = @artistId", new { artistId })) ?? throw ApiException.NotFound("bank account");
         });
 
-        v1.MapPut("/payout-account", (PayoutAccountInput body, ClaimsPrincipal caller, Db db) =>
+        v1.MapPut("/payout-account", async (PayoutAccountInput body, ClaimsPrincipal caller, Db db, IPaymentProvider provider) =>
         {
             var artistId = caller.ArtistId();
-            Check.That(BankCode().IsMatch(body.BankCode ?? ""), "Choose a bank.");
+            var bank = (await provider.ListBanks()).FirstOrDefault(b => b.Code == body.BankCode);
+            Check.That(bank is not null, "Choose a bank from the list.");
             Check.That(AccountNumber().IsMatch(body.AccountNumber ?? ""), "An account number has 10 digits.");
-            var bankName = Check.Text(body.BankName, "Bank", 80);
             var accountName = Check.Text(body.AccountName, "Account name", 100);
-            return db.Write(c => c.QuerySingleAsync<PayoutAccount>(
+            return await db.Write(c => c.QuerySingleAsync<PayoutAccount>(
                 """
                 insert into payout_accounts (artist_id, bank_code, bank_name, account_number, account_name) values (@artistId, @BankCode, @bankName, @AccountNumber, @accountName)
                 on conflict (artist_id) do update set bank_code = excluded.bank_code, bank_name = excluded.bank_name, account_number = excluded.account_number, account_name = excluded.account_name, updated_at = now()
                 returning bank_name, right(account_number, 4) as account_ending, account_name
-                """, new { artistId, body.BankCode, bankName, body.AccountNumber, accountName }));
+                """, new { artistId, bankCode = bank.Code, bankName = bank.Name, body.AccountNumber, accountName }));
         });
 
         v1.MapGet("/withdrawals", (ClaimsPrincipal caller, Db db) =>

@@ -110,7 +110,8 @@ public sealed class MoneyTests(TestApp app) : IClassFixture<TestApp>
         var artist = await app.Artist();
         for (var i = 0; i < 2; i++) await app.Subscribe(await app.Fan(), artist); // ₦1,800
         Assert.Equal("no_payout_account", (await artist.Post("/v1/withdrawals", new { amountKobo = 100_000 }, 409)).Code());
-        await artist.Put("/v1/payout-account", new { bankCode = "058", bankName = "GTBank", accountNumber = "0123454021", accountName = "Kemi Sundays" });
+        await artist.Put("/v1/payout-account", new { bankCode = "999", accountNumber = "0123454021", accountName = "Kemi Sundays" }, 422); // not a bank we can pay
+        await artist.Put("/v1/payout-account", new { bankCode = "058", accountNumber = "0123454021", accountName = "Kemi Sundays" });
 
         var statuses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => artist.Status("/v1/withdrawals", new { amountKobo = 100_000 })));
         Assert.Equal(1, statuses.Count(s => s == 201));
@@ -126,7 +127,7 @@ public sealed class MoneyTests(TestApp app) : IClassFixture<TestApp>
     {
         var artist = await app.Artist();
         for (var i = 0; i < 2; i++) await app.Subscribe(await app.Fan(), artist);
-        await artist.Put("/v1/payout-account", new { bankCode = "058", bankName = "GTBank", accountNumber = "0000000000", accountName = "Kemi Sundays" });
+        await artist.Put("/v1/payout-account", new { bankCode = "058", accountNumber = "0000000000", accountName = "Kemi Sundays" });
         await artist.Post("/v1/withdrawals", new { amountKobo = 150_000 });
         Assert.Equal(30_000, await artist.Balance());
         await Earnings.SendPayouts(app.Db, app.Payments);
