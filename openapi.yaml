@@ -1,0 +1,504 @@
+openapi: 3.1.0
+info:
+  title: SoundHome Accounts service (C#)
+  version: 0.1.0
+  description: |
+    Accounts, prices, checkouts, subscriptions, shows, tickets, earnings and withdrawals.
+    Songs, playback, feed, follows and notifications live in the Music service (Node).
+
+    Conventions shared by both services:
+    - Money is a whole number of kobo in fields ending in `Kobo`. 150000 is ₦1,500.
+    - Times are ISO 8601 in UTC. IDs are UUID strings.
+    - Send `Authorization: Bearer <accessToken>`. The same token works on both services. It lasts 15 minutes,
+      so on a 401 call `/v1/auth/refresh` once and retry.
+    - Lists return `{ items, nextCursor }`. Pass `nextCursor` back as `cursor`; null means the end.
+    - Errors return `{ error: { code, message } }`. Branch on `code`. `message` can be shown to a person.
+    - After a payment, the Music service learns about the new access within about a second.
+servers:
+  - url: http://localhost:5001
+security: [{ bearer: [] }]
+paths:
+  /healthz:
+    get: { operationId: health, security: [], responses: { '200': { description: Healthy } } }
+  /.well-known/jwks.json:
+    get: { operationId: jwks, security: [], responses: { '200': { description: Public keys that verify access tokens } } }
+  /v1/auth/signup:
+    post:
+      operationId: signup
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SignupRequest' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '409': { description: 'email_taken', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Invalid' }
+  /v1/auth/login:
+    post:
+      operationId: login
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/LoginRequest' } } } }
+      responses:
+        '200': { description: Signed in, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '401': { description: 'wrong_credentials', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: Too many attempts. Wait a minute. }
+  /v1/auth/refresh:
+    post:
+      operationId: refresh
+      description: Each refresh token works once. Store the new one from the response. Using one again within a minute is fine, for a retry on a weak connection. Later than that it signs that device out.
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RefreshRequest' } } } }
+      responses:
+        '200': { description: New tokens, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '401': { description: 'session_ended. Show the sign-in screen.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /v1/auth/logout:
+    post:
+      operationId: logout
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RefreshRequest' } } } }
+      responses: { '204': { description: Signed out } }
+  /v1/me:
+    get:
+      operationId: getMe
+      responses:
+        '200': { description: The signed-in person, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/artists:
+    post:
+      operationId: becomeArtist
+      description: Opens an artist account for the signed-in person. Replace the stored access token with the one returned, because it carries the artist.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ArtistInput' } } } }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artist, accessToken, expiresIn]
+                properties:
+                  artist: { $ref: '#/components/schemas/ArtistAccount' }
+                  accessToken: { type: string }
+                  expiresIn: { type: integer }
+        '409': { description: 'handle_taken or already_artist', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Invalid' }
+  /v1/artists/me:
+    patch:
+      operationId: updateArtist
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ArtistPatch' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/ArtistAccount' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+  /v1/pricing:
+    get:
+      operationId: getPricing
+      description: Every price and cut. All are configurable, so read them here and never hard-code them.
+      security: []
+      responses:
+        '200': { description: Prices, content: { application/json: { schema: { $ref: '#/components/schemas/Pricing' } } } }
+  /v1/checkouts:
+    post:
+      operationId: createCheckout
+      description: |
+        Starts a payment. Open `payUrl` when it is set, then poll `GET /v1/checkouts/{id}` until `status` is `paid`.
+        While `sandbox` is true there is no payUrl: call `/v1/checkouts/{id}/sandbox-pay` instead. Ticket checkouts hold the tickets until `expiresAt`.
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CheckoutRequest' } } } }
+      responses:
+        '201': { description: Checkout, content: { application/json: { schema: { $ref: '#/components/schemas/Checkout' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'sold_out, show_started or own_artist', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Invalid' }
+  /v1/checkouts/{id}:
+    get:
+      operationId: getCheckout
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Checkout, content: { application/json: { schema: { $ref: '#/components/schemas/Checkout' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/checkouts/{id}/sandbox-pay:
+    post:
+      operationId: sandboxPay
+      description: Test only. Pretends the payment provider confirmed the payment. Absent once a real provider is connected.
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Paid, content: { application/json: { schema: { $ref: '#/components/schemas/Checkout' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'checkout_expired', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /v1/subscriptions:
+    get:
+      operationId: listSubscriptions
+      description: Artists the signed-in fan is subscribed to now.
+      responses:
+        '200':
+          description: Subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties: { items: { type: array, items: { $ref: '#/components/schemas/Subscription' } } }
+  /v1/shows:
+    get:
+      operationId: listShows
+      description: Coming shows, soonest first.
+      security: [{}, { bearer: [] }]
+      parameters:
+        - { name: artistId, in: query, schema: { type: string, format: uuid } }
+        - { name: city, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Shows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Show' } }
+                  nextCursor: { type: [string, 'null'] }
+    post:
+      operationId: createShow
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ShowInput' } } } }
+      responses:
+        '201': { description: On sale, content: { application/json: { schema: { $ref: '#/components/schemas/Show' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+        '422': { $ref: '#/components/responses/Invalid' }
+  /v1/shows/{id}:
+    get:
+      operationId: getShow
+      security: [{}, { bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: Show, content: { application/json: { schema: { $ref: '#/components/schemas/Show' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/me/shows:
+    get:
+      operationId: listMyShows
+      description: The artist's own shows, past ones included, with sales.
+      responses:
+        '200':
+          description: Shows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties: { items: { type: array, items: { $ref: '#/components/schemas/ArtistShow' } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+  /v1/shows/{id}/promotions:
+    post:
+      operationId: promoteShow
+      description: Paid from the artist's balance. The show then plays as the ad for free listeners and appears at the top of the feed until its views run out or the show starts.
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [budgetKobo], properties: { budgetKobo: { type: integer, minimum: 1 } } } } } }
+      responses:
+        '201': { description: Running, content: { application/json: { schema: { $ref: '#/components/schemas/Promotion' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'balance_too_low or show_started', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { description: 'budget_too_low', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /v1/tickets:
+    get:
+      operationId: listTickets
+      responses:
+        '200':
+          description: The fan's tickets, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties: { items: { type: array, items: { $ref: '#/components/schemas/Ticket' } } }
+  /v1/earnings/summary:
+    get:
+      operationId: earningsSummary
+      parameters: [{ name: month, in: query, description: 'YYYY-MM in Lagos time. Defaults to this month.', schema: { type: string, pattern: '^\d{4}-\d{2}$' } }]
+      responses:
+        '200': { description: Summary, content: { application/json: { schema: { $ref: '#/components/schemas/EarningsSummary' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+  /v1/earnings/entries:
+    get:
+      operationId: earningsEntries
+      description: Every movement on the artist's one account, newest first.
+      parameters:
+        - { name: source, in: query, schema: { $ref: '#/components/schemas/EarningSource' } }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/EarningEntry' } }
+                  nextCursor: { type: [string, 'null'] }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+  /v1/payout-account:
+    get:
+      operationId: getPayoutAccount
+      responses:
+        '200': { description: Bank account, content: { application/json: { schema: { $ref: '#/components/schemas/PayoutAccount' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: setPayoutAccount
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/PayoutAccountInput' } } } }
+      responses:
+        '200': { description: Saved, content: { application/json: { schema: { $ref: '#/components/schemas/PayoutAccount' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+        '422': { $ref: '#/components/responses/Invalid' }
+  /v1/withdrawals:
+    get:
+      operationId: listWithdrawals
+      responses:
+        '200':
+          description: Withdrawals, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties: { items: { type: array, items: { $ref: '#/components/schemas/Withdrawal' } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+    post:
+      operationId: withdraw
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [amountKobo], properties: { amountKobo: { type: integer, minimum: 1 } } } } } }
+      responses:
+        '201': { description: Started, content: { application/json: { schema: { $ref: '#/components/schemas/Withdrawal' } } } }
+        '403': { $ref: '#/components/responses/ArtistOnly' }
+        '409': { description: 'balance_too_low or no_payout_account', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Invalid' }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A UUID made once per tap on Pay. Reuse it when retrying, so that nobody is charged twice.
+      schema: { type: string, minLength: 8, maxLength: 100 }
+  responses:
+    Unauthorized: { description: 'unauthorized. Refresh and retry once.', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    ArtistOnly: { description: 'artist_only', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: 'not_found', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Invalid: { description: 'invalid', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: object, required: [code, message], properties: { code: { type: string }, message: { type: string } } }
+    SignupRequest:
+      type: object
+      required: [email, password, displayName]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 200 }
+        displayName: { type: string, minLength: 1, maxLength: 60 }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties: { email: { type: string }, password: { type: string } }
+    RefreshRequest: { type: object, required: [refreshToken], properties: { refreshToken: { type: string } } }
+    Session:
+      type: object
+      required: [accessToken, expiresIn, refreshToken, user]
+      properties:
+        accessToken: { type: string }
+        expiresIn: { type: integer, description: Seconds }
+        refreshToken: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      required: [id, email, displayName, premium, artist]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        displayName: { type: string }
+        premium:
+          type: object
+          required: [active, expiresAt]
+          properties: { active: { type: boolean }, expiresAt: { type: [string, 'null'], format: date-time } }
+        artist: { oneOf: [{ $ref: '#/components/schemas/ArtistAccount' }, { type: 'null' }] }
+    ArtistInput:
+      type: object
+      required: [name, handle]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        handle: { type: string, pattern: '^[a-z0-9_]{3,30}$' }
+        city: { type: string, maxLength: 60 }
+        bio: { type: string, maxLength: 300 }
+    ArtistPatch:
+      type: object
+      properties: { name: { type: string, minLength: 1, maxLength: 60 }, city: { type: string, maxLength: 60 }, bio: { type: string, maxLength: 300 } }
+    ArtistAccount:
+      type: object
+      required: [id, name, handle, city, bio]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        handle: { type: string }
+        city: { type: string }
+        bio: { type: string }
+    Pricing:
+      type: object
+      required: [currency, premiumMonthlyKobo, fanSubscriptionMonthlyKobo, premiumPlayKobo, adPlayKobo, streamCutPercent, fanSubscriptionCutPercent, ticketCutPercent, minPromotionKobo, adViewKobo, minWithdrawalKobo]
+      properties:
+        currency: { const: NGN }
+        premiumMonthlyKobo: { type: integer }
+        fanSubscriptionMonthlyKobo: { type: integer }
+        premiumPlayKobo: { type: integer, description: 'Paid per counted play by a Premium listener, before the cut' }
+        adPlayKobo: { type: integer, description: 'Paid per counted play by a free listener, before the cut' }
+        streamCutPercent: { type: integer }
+        fanSubscriptionCutPercent: { type: integer }
+        ticketCutPercent: { type: integer }
+        minPromotionKobo: { type: integer }
+        adViewKobo: { type: integer, description: 'Cost of one ad view. A promotion buys budget / adViewKobo views.' }
+        minWithdrawalKobo: { type: integer }
+    CheckoutRequest:
+      type: object
+      description: '`artistId` is needed for fanSubscription. `showId`, `tierId` and `quantity` are needed for tickets.'
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [premium, fanSubscription, tickets] }
+        artistId: { type: string, format: uuid }
+        showId: { type: string, format: uuid }
+        tierId: { type: string, format: uuid }
+        quantity: { type: integer, minimum: 1, maximum: 10 }
+    Checkout:
+      type: object
+      required: [id, kind, status, description, amountKobo, artistKeepsKobo, payUrl, sandbox, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [premium, fanSubscription, tickets] }
+        status: { type: string, enum: [pending, paid, expired] }
+        description: { type: string }
+        amountKobo: { type: integer }
+        artistKeepsKobo: { type: [integer, 'null'], description: What reaches the artist after our cut. Null for Premium. }
+        payUrl: { type: [string, 'null'] }
+        sandbox: { type: boolean }
+        expiresAt: { type: string, format: date-time }
+    Subscription:
+      type: object
+      required: [artistId, artistName, artistHandle, priceKobo, expiresAt]
+      properties:
+        artistId: { type: string, format: uuid }
+        artistName: { type: string }
+        artistHandle: { type: string }
+        priceKobo: { type: integer }
+        expiresAt: { type: string, format: date-time }
+    ShowInput:
+      type: object
+      required: [name, venue, city, startsAt, tiers]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        venue: { type: string, minLength: 1, maxLength: 80 }
+        city: { type: string, minLength: 1, maxLength: 60 }
+        startsAt: { type: string, format: date-time }
+        tiers:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            type: object
+            required: [name, priceKobo, capacity]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 40 }
+              priceKobo: { type: integer, minimum: 10000 }
+              capacity: { type: integer, minimum: 1, maximum: 100000 }
+    Tier:
+      type: object
+      required: [id, name, priceKobo, remaining]
+      properties: { id: { type: string, format: uuid }, name: { type: string }, priceKobo: { type: integer }, remaining: { type: integer } }
+    Show:
+      type: object
+      required: [id, artist, name, venue, city, startsAt, posterUrl, fromPriceKobo, remaining, tiers]
+      properties:
+        id: { type: string, format: uuid }
+        artist:
+          type: object
+          required: [id, name, handle]
+          properties: { id: { type: string, format: uuid }, name: { type: string }, handle: { type: string } }
+        name: { type: string }
+        venue: { type: string }
+        city: { type: string }
+        startsAt: { type: string, format: date-time }
+        posterUrl: { type: [string, 'null'], description: Uploaded through the Music service }
+        fromPriceKobo: { type: integer }
+        remaining: { type: integer }
+        tiers: { type: array, items: { $ref: '#/components/schemas/Tier' } }
+    ArtistShow:
+      allOf:
+        - { $ref: '#/components/schemas/Show' }
+        - type: object
+          required: [sold, capacity, promotedKobo]
+          properties: { sold: { type: integer }, capacity: { type: integer }, promotedKobo: { type: integer } }
+    Promotion:
+      type: object
+      required: [id, showId, budgetKobo, views]
+      properties: { id: { type: string, format: uuid }, showId: { type: string, format: uuid }, budgetKobo: { type: integer }, views: { type: integer } }
+    Ticket:
+      type: object
+      required: [id, code, tierName, priceKobo, purchasedAt, show]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        tierName: { type: string }
+        priceKobo: { type: integer }
+        purchasedAt: { type: string, format: date-time }
+        show:
+          type: object
+          required: [id, name, venue, city, startsAt, posterUrl, artistName]
+          properties: { id: { type: string, format: uuid }, name: { type: string }, venue: { type: string }, city: { type: string }, startsAt: { type: string, format: date-time }, posterUrl: { type: [string, 'null'] }, artistName: { type: string } }
+    EarningSource: { type: string, enum: [playsPremium, playsAds, fanSubscription, tickets, promotion, withdrawal] }
+    EarningsSummary:
+      type: object
+      required: [availableKobo, month, earnedKobo, bySource]
+      properties:
+        availableKobo: { type: integer, description: Ready to withdraw now }
+        month: { type: string }
+        earnedKobo: { type: integer, description: 'Income after our cut this month. Leaves out promotions and withdrawals.' }
+        bySource:
+          type: array
+          items:
+            type: object
+            required: [source, grossKobo, cutKobo, netKobo]
+            properties: { source: { $ref: '#/components/schemas/EarningSource' }, grossKobo: { type: integer }, cutKobo: { type: integer }, netKobo: { type: integer } }
+    EarningEntry:
+      type: object
+      required: [id, source, label, occurredAt, grossKobo, cutKobo, netKobo]
+      properties:
+        id: { type: string, format: uuid }
+        source: { $ref: '#/components/schemas/EarningSource' }
+        label: { type: string }
+        occurredAt: { type: string, format: date-time }
+        grossKobo: { type: integer }
+        cutKobo: { type: integer }
+        netKobo: { type: integer, description: 'Change to the balance. Negative for money going out.' }
+    PayoutAccountInput:
+      type: object
+      required: [bankCode, bankName, accountNumber, accountName]
+      properties:
+        bankCode: { type: string, pattern: '^\d{3,6}$' }
+        bankName: { type: string, minLength: 1, maxLength: 80 }
+        accountNumber: { type: string, pattern: '^\d{10}$' }
+        accountName: { type: string, minLength: 1, maxLength: 100 }
+    PayoutAccount:
+      type: object
+      required: [bankName, accountEnding, accountName]
+      properties: { bankName: { type: string }, accountEnding: { type: string }, accountName: { type: string } }
+    Withdrawal:
+      type: object
+      required: [id, amountKobo, status, bankName, accountEnding, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        amountKobo: { type: integer }
+        status: { type: string, enum: [processing, paid, failed] }
+        bankName: { type: string }
+        accountEnding: { type: string }
+        createdAt: { type: string, format: date-time }
